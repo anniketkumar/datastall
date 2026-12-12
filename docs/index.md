@@ -1,6 +1,8 @@
 # Where does the next batch wait?
 
-Datastall follows image bytes from storage to a ResNet-18 training step. Its central question is how much GPU waiting can be recovered when the sampler reveals future accesses. The local pilot tests one part of that question directly: how many demand reads can a cache satisfy when each epoch visits every record exactly once?
+On a Colab T4 reading shuffled JPEGs from Google Drive, changing only the eviction policy raised retained hits from **15.3% with LRU to 50.0% with Belady**. At half-dataset capacity, epoch time fell from **1.846 to 1.702 seconds (7.8%)**. Both configurations used one data consumer with lookahead disabled. This result covers epochs two and three of a 320-image pilot.
+
+Each epoch visits every sample exactly once. With lookahead disabled, every hit must come from the records retained at the epoch boundary. The 160 available slots therefore cap hits at 160 of 320 demands. Knowing future accesses let Belady attain that bound in each measured repeat epoch. The timing result includes the cost of choosing victims and moving samples between RAM and local disk.
 
 ## Setup
 
@@ -16,7 +18,9 @@ Hit rate and epoch time answer different questions. An extra copy of a warm loca
 
 ## Tracer validation
 
-A C probe used two processes and three threads. The shim recorded 1,500 opens through each open interface, plus 3,000 calls each to read, positioned read, seek and close. A separate path-filtered `strace -f -c` run counted **15,000 syscalls**, including 3,000 kernel `openat` calls. Mean paired elapsed-time overhead on this tight loop was **295% ± 32 percentage points** across three runs. Logging hundreds of bytes per call and resolving file paths are substantial costs for a tiny warm read.
+A C probe used two processes and three threads. The shim recorded 1,500 opens through each open interface, plus 3,000 calls each to read, positioned read, seek and close. A separate path-filtered `strace -f -c` run counted **15,000 syscalls**, including 3,000 kernel `openat` calls. Mean paired elapsed-time overhead on this tight loop was **295% ± 32 percentage points** across three runs. The original format used 312 bytes per event. The revised tracer stores the path on open and uses 56-byte records for reads, seeks and closes. A key containing the opener thread and timestamp survives descriptor reuse and fork.
+
+On the same 15,000-call probe, the original format emitted 4,680,000 bytes and the revised format emitted 1,608,016 bytes, a **65.6% reduction**. Fresh three-pair WSL timings gave overhead of **247% ± 104 percentage points** for the original build and **185% ± 45** for the revised build. The byte saving is exact for this workload. The short timing runs varied substantially, and the change also moved path filtering to open time. The CPU and GPU training measurements below used the original tracer.
 
 ## Imagenette CPU training
 
@@ -33,7 +37,7 @@ Paired overhead was **7.6% ± 4.6 percentage points**, with individual pairs ran
 
 ## Colab GPU training
 
-On a Tesla T4, moving shuffled JPEG reads from Colab local disk to mounted Google Drive increased mean batch wait from **0.519 to 0.896 seconds per epoch**. That accounts for nearly the entire increase in epoch time, from **1.494 to 1.864 seconds**. Both configurations recorded zero NVML observations at 0% utilization in the measured epochs. The host timer exposed short waits that the sampled idle metric could not resolve.
+On a Tesla T4, moving shuffled JPEG reads from Colab local disk to mounted Google Drive increased mean batch wait from **0.519 to 0.896 seconds per epoch**. That accounts for nearly the entire increase in epoch time, from **1.494 to 1.864 seconds**. Host-side batch wait occupied about 35% and 48% of epoch time respectively. NVML polling at 100 ms cannot resolve individual batch stalls.
 
 The study used 320 Imagenette-160 training images, 32 per class, resized to 224 × 224 for ResNet-18. All 138 trials completed three epochs. Each configuration used sampler seeds 17, 18 and 19. Values below are means ± sample SD across the three trials after averaging epochs two and three within each trial. The page cache was uncontrolled. These measurements describe repeated passes over a small dataset on this mount.
 
@@ -50,20 +54,22 @@ Traced runs used batches of 32 and a single data consumer. Sequential tar access
 | Tar shards, sequential | 223.2 ± 10.7 | 221.3 ± 6.7 |
 | HDF5, sequential | 204.2 ± 6.5 | 209.6 ± 0.5 |
 
-### How much did lookahead recover?
+### Eviction, concurrency and the first epoch
 
-With shuffled Drive JPEGs, staging the next eight images with no retained cache reduced epoch time from **1.899 to 1.573 seconds** in the 50% capacity comparison. Belady plus lookahead took **1.548 seconds**, a **1.23× ± 0.04×** paired speedup over the same baseline. Lookahead alone delivered most of the measured gain. The small additional difference between the two lookahead configurations is comparable to their run-to-run variation.
+| Drive JPEG policy | Epoch 1 (s) | Epoch 1 batch wait | Epochs 2–3 (s) | Epochs 2–3 batch wait | Epochs 2–3 retained hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No cache | 2.311 | 40.2% | 1.899 | 49.0% | 0% |
+| LRU | 2.339 | 40.4% | 1.846 | 47.9% | 15.3% |
+| Belady | 2.318 | 41.6% | 1.702 | 43.8% | 50.0% |
+| Lookahead alone | 1.999 | 30.3% | 1.573 | 38.4% | 0% |
+| LRU + lookahead | 2.023 | 32.6% | 1.552 | 40.3% | 15.3% |
+| Belady + lookahead | 2.061 | 32.8% | 1.548 | 38.1% | 50.0% |
 
-| Drive configuration at 50% nominal capacity | Ready demand hits | Batch wait per epoch (s) | Epoch time (s) |
-| --- | ---: | ---: | ---: |
-| No cache | 0% | 0.930 ± 0.028 | 1.899 ± 0.034 |
-| LRU | 15.3% | 0.885 ± 0.050 | 1.846 ± 0.057 |
-| Belady | 50.0% | 0.745 ± 0.040 | 1.702 ± 0.060 |
-| Lookahead alone | 100% | 0.605 ± 0.018 | 1.573 ± 0.021 |
-| LRU + lookahead | 99.4% | 0.626 ± 0.039 | 1.552 ± 0.088 |
-| Belady + lookahead | 100% | 0.590 ± 0.038 | 1.548 ± 0.049 |
+Each row averages three seeds at the 50% nominal capacity setting. Batch wait is time blocked in `next(loader)` divided by epoch wall time, computed within each epoch. Iterator setup contributes to wall time. All six rows started epoch one with an empty application cache and recorded zero retained hits in that epoch. Filesystem and Drive FUSE caches could already have been warm. Across-trial standard deviations for repeat-epoch time were 0.057 s for LRU and 0.060 s for Belady.
 
-Capacity counts sample slots, split evenly between RAM and local disk when retention is enabled. The eight staging slots are additional. A completed prefetch counts as a ready demand hit even when Drive supplied every byte. Fetching, decoding and transforming a ready sample still take time.
+The lookahead thread can fetch the next eight images while training or decoding proceeds. Every Drive cache trial above used zero DataLoader workers. The observed 1.23× baseline-to-Belady-plus-lookahead speedup therefore combines eviction with concurrency. Vanilla PyTorch workers can also prepare batches in advance. The original Drive pilot provides no matched two-worker comparison, so it cannot attribute that speedup to knowledge of the future. Ready staged fetches are excluded from the retained-hit column.
+
+The follow-up measures plain DataLoader with zero and two workers and lookahead alone under matched seeds, batch size and transforms, first on the same 320-image input and then on all 9,469 training images. It repeats the Drive cache sweep on the full split and reports epoch one separately. Full-split measurements are pending.
 
 ![Drive cache sweep showing ready hit rate and epoch time across four capacities, with and without eight-sample lookahead. Error bars show one sample standard deviation.](colab-cache.png)
 

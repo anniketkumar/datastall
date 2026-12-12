@@ -1,10 +1,14 @@
 # Datastall
 
+With prefetch disabled and room for half the dataset, Belady raised repeat-epoch cache hits from **15.3% to 50.0%** and reduced epoch time from **1.846 to 1.702 seconds** on a 320-image Colab Drive pilot.
+
 Datastall measures time spent waiting for image batches during ResNet-18 training. A Linux preload tracer records file operations, and a deterministic sampler lets a byte cache look ahead across epoch boundaries. Start with the [pilot study](docs/index.md) and its [raw measurements](results/pilot/).
 
 ## Colab results
 
 The [Colab GPU and Drive study](docs/index.md#colab-gpu-training) includes 138 Tesla T4 trials. The [per-run measurements](results/colab/runs.csv), [raw result archive](results/colab/datastall-colab-results.zip) and [self-contained notebook](datastall-colab.ipynb) are available for analysis and reproduction.
+
+The [full Drive follow-up notebook](datastall-drive-full.ipynb) adds a matched vanilla two-worker baseline and the full 9,469-image training split. The [epoch-phase results](results/colab/epoch-phases.csv) report the original pilot’s first and repeat epochs separately, including batch-wait fractions.
 
 ## Local validation
 
@@ -76,7 +80,7 @@ Lookahead adds up to N staged samples in RAM outside retained capacity. A ready 
 
 The shim wraps the named libc interfaces and their common 64-bit aliases. It timestamps the real call, resolves paths on successful opens, snapshots offsets for reads, and buffers binary records per calling thread. It flushes on full buffers, normal thread/process exit and the intercepted worker `_exit`. Use an existing, writable trace directory and point `DATASTALL_PREFIX` at the data tree to restrict output.
 
-Paths occupy 255 bytes plus a terminator. Read/seek/close tracking covers mapped descriptors below 65,536. Descriptor duplication, direct syscalls, mmap, hidden libc calls, inherited descriptors opened before tracing, abrupt termination and aliasing of file offsets can reduce coverage. Per-thread tails in still-running threads can be lost at process exit. NVML and sample instrumentation are independent of the tracer. Check count coverage on the workload before interpreting missing I/O.
+New traces have a version header. Opens carry a 256-byte path field and other operations occupy 56 bytes. Decode all process files from a run together to resolve inherited descriptors. The parser also accepts original 312-byte records. Read/seek/close tracking covers mapped descriptors below 65,536. Descriptor duplication, direct syscalls, mmap, hidden libc calls, inherited descriptors opened before tracing, abrupt termination and aliasing of file offsets can reduce coverage. Per-thread tails in still-running threads can be lost at process exit. NVML and sample instrumentation are independent of the tracer. Check count coverage on the workload before interpreting missing I/O.
 
 ## Reproduce the pilot
 

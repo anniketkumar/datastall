@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -18,16 +19,18 @@ typedef struct {
     uint64_t start, duration;
     int64_t offset, result;
     uint64_t requested;
-    int32_t pid, tid, op, fd;
-    char path[256];
+    uint32_t tid, owner_and_op;
+    uint64_t opened_at;
 } Event;
-_Static_assert(sizeof(Event) == 312, "trace layout");
+_Static_assert(sizeof(Event) == 56, "trace layout");
 
-static __thread struct { unsigned n; Event events[32]; } buf;
+/* An opener thread and its monotonic timestamp identify one fd lifetime. */
+typedef struct { uint64_t time; uint32_t tid; } OpenId;
+static __thread struct { unsigned n; char bytes[16384]; } buf;
 static __thread int inside;
 static pthread_key_t key;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static char *paths[65536];
+static OpenId ids[65536];
 static const char *dir, *prefix;
 static int logfd = -1, ready;
 static int (*real_openat)(int,const char*,int,...);
@@ -49,9 +52,12 @@ static void flush(void *unused) {
         char name[4096];
         snprintf(name, sizeof(name), "%s/%d.bin", dir, getpid());
         logfd = syscall(SYS_openat, AT_FDCWD, name, O_WRONLY|O_APPEND|O_CREAT|O_CLOEXEC, 0600);
+        struct stat st;
+        if (logfd >= 0 && fstat(logfd,&st) == 0 && st.st_size == 0)
+            syscall(SYS_write,logfd,"DSIOv2\0",8);
     }
-    size_t left = buf.n * sizeof(Event);
-    char *p = (char *)buf.events;
+    size_t left = buf.n;
+    char *p = buf.bytes;
     while (logfd >= 0 && left) {
         ssize_t n = syscall(SYS_write, logfd, p, left);
         if (n < 0 && errno == EINTR) continue;
@@ -90,15 +96,22 @@ void _exit(int status) {
     __builtin_unreachable();
 }
 void _Exit(int status) __attribute__((alias("_exit")));
-static void record(int op, int fd, const char *path, int64_t offset,
+static void record(int op, OpenId id, const char *path, int64_t offset,
                    uint64_t requested, int64_t result, uint64_t start, uint64_t end) {
-    if (!path || (prefix && strncmp(path, prefix, strlen(prefix)))) return;
-    Event *e = &buf.events[buf.n++];
-    *e = (Event){.start=start,.duration=end-start,.offset=offset,.result=result,
-                 .requested=requested,.pid=getpid(),.tid=syscall(SYS_gettid),.op=op,.fd=fd};
-    snprintf(e->path,sizeof(e->path),"%s",path);
-    if (buf.n == 32) flush(NULL);
-    else if (!pthread_getspecific(key)) pthread_setspecific(key,(void*)1);
+    if (!id.tid) return;
+    Event e = {.start=start,.duration=end-start,.offset=offset,.result=result,
+               .requested=requested,.tid=syscall(SYS_gettid),.owner_and_op=(id.tid<<3)|op,
+               .opened_at=id.time};
+    unsigned size = sizeof(e) + (path ? 256 : 0);
+    if (buf.n + size > sizeof(buf.bytes)) flush(NULL);
+    memcpy(buf.bytes + buf.n,&e,sizeof(e));
+    if (path) {
+        char *dest = buf.bytes + buf.n + sizeof(e);
+        memset(dest,0,256);
+        memcpy(dest,path,strnlen(path,255));
+    }
+    buf.n += size;
+    if (!pthread_getspecific(key)) pthread_setspecific(key,(void*)1);
 }
 static int opening(int op,int at,const char *p,int flags,mode_t mode) {
     if (!ready || inside) return syscall(SYS_openat,at,p,flags,mode);
@@ -107,18 +120,21 @@ static int opening(int op,int at,const char *p,int flags,mode_t mode) {
     int fd = real_openat(at,p,flags,mode), saved = errno;
     uint64_t end = now();
     char proc[64], full[4096];
+    OpenId id = {0};
     if (fd >= 0) {
         snprintf(proc,sizeof(proc),"/proc/self/fd/%d",fd);
         ssize_t n = readlink(proc,full,sizeof(full)-1);
         if (n >= 0) { full[n] = 0; p = full; }
+        if (!prefix || !strncmp(p,prefix,strlen(prefix)))
+            id = (OpenId){start,syscall(SYS_gettid)};
         if (fd < 65536) {
             pthread_mutex_lock(&lock);
-            free(paths[fd]);
-            paths[fd] = strdup(p);
+            ids[fd] = id;
             pthread_mutex_unlock(&lock);
         }
     }
-    record(op,fd,fd >= 0 ? p : "<open failed>",0,0,fd,start,end);
+    if (fd < 0 && !prefix) id = (OpenId){start,syscall(SYS_gettid)};
+    record(op,id,fd >= 0 ? p : "<open failed>",0,0,fd,start,end);
     inside = 0;
     errno = saved;
     return fd;
@@ -133,30 +149,26 @@ int openat(int at,const char *p,int flags,...) { MODE_ARG(flags); return opening
 extern __typeof(open) open64 __attribute__((alias("open")));
 extern __typeof(openat) openat64 __attribute__((alias("openat")));
 
-static int lookup(int fd, char out[256], int remove) {
-    if (fd < 0 || fd >= 65536) return 0;
+static OpenId lookup(int fd, int remove) {
+    if (fd < 0 || fd >= 65536) return (OpenId){0};
     pthread_mutex_lock(&lock);
-    int found = paths[fd] != NULL;
-    if (found) {
-        snprintf(out,256,"%s",paths[fd]);
-        if (remove) { free(paths[fd]); paths[fd] = NULL; }
-    }
+    OpenId id = ids[fd];
+    if (remove) ids[fd] = (OpenId){0};
     pthread_mutex_unlock(&lock);
-    return found;
+    return id;
 }
 static ssize_t reading(int op,int fd,void *p,size_t n,off64_t offset) {
     if (!ready || inside)
         return op == READ ? syscall(SYS_read,fd,p,n) : syscall(SYS_pread64,fd,p,n,offset);
     inside = 1;
-    char path[256];
-    int found = lookup(fd,path,0);
+    OpenId id = lookup(fd,0);
     int previous = errno;
-    if (op == READ && found) offset = syscall(SYS_lseek,fd,0,SEEK_CUR);
+    if (op == READ && id.tid) offset = syscall(SYS_lseek,fd,0,SEEK_CUR);
     errno = previous;
     uint64_t start = now();
     ssize_t r = op == READ ? real_read(fd,p,n) : real_pread(fd,p,n,offset);
     int saved = errno;
-    if (found) record(op,fd,path,offset,n,r,start,now());
+    record(op,id,NULL,offset,n,r,start,now());
     inside = 0;
     errno = saved;
     return r;
@@ -167,12 +179,11 @@ extern __typeof(pread64) pread __attribute__((alias("pread64")));
 off64_t lseek64(int fd,off64_t off,int whence) {
     if (!ready || inside) return syscall(SYS_lseek,fd,off,whence);
     inside = 1;
-    char path[256];
-    int found = lookup(fd,path,0);
+    OpenId id = lookup(fd,0);
     uint64_t start = now();
     off64_t r = real_seek(fd,off,whence);
     int saved = errno;
-    if (found) record(SEEK,fd,path,off,0,r,start,now());
+    record(SEEK,id,NULL,off,0,r,start,now());
     inside = 0;
     errno = saved;
     return r;
@@ -181,11 +192,10 @@ extern __typeof(lseek64) lseek __attribute__((alias("lseek64")));
 int close(int fd) {
     if (!ready || inside) return syscall(SYS_close,fd);
     inside = 1;
-    char path[256];
-    int found = lookup(fd,path,1);
+    OpenId id = lookup(fd,1);
     uint64_t start = now();
     int r = real_close(fd), saved = errno;
-    if (found) record(CLOSE,fd,path,-1,0,r,start,now());
+    record(CLOSE,id,NULL,-1,0,r,start,now());
     inside = 0;
     errno = saved;
     return r;

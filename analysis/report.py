@@ -23,15 +23,18 @@ def summary(root):
         rate = 100 * hits.sum() / (len(steady) * config["samples"])
         row = {k:v for k,v in config.items() if k not in {"output","seed"}}
         row.update(seed=config["seed"], run=str(run), traced=run.with_name(run.name+"-trace").exists(),
-                   seconds=steady.seconds.mean(), hit_pct=rate, gpu_idle_pct=steady.gpu_idle_pct.mean(),
+                   seconds=steady.seconds.mean(), hit_pct=rate, batch_wait_pct=(100 * steady.wait_s / steady.seconds).mean(),
+                   epoch1_seconds=epochs.iloc[0].seconds,
+                   epoch1_batch_wait_pct=100 * epochs.iloc[0].wait_s / epochs.iloc[0].seconds,
                    images_s=steady.images_s.mean())
         rows.append(row)
     df = pd.DataFrame(rows)
     if df.empty:
         raise ValueError("no completed training runs")
     df.to_csv(root/"runs.csv", index=False)
-    keys = [k for k in rows[0] if k not in {"run","seed","seconds","hit_pct","gpu_idle_pct","images_s"}]
-    df.groupby(keys,dropna=False)[["seconds","hit_pct","gpu_idle_pct","images_s"]].agg(["count","mean","std"]).to_csv(root/"summary.csv")
+    metrics = ["seconds","hit_pct","batch_wait_pct","images_s","epoch1_seconds","epoch1_batch_wait_pct"]
+    keys = [k for k in rows[0] if k not in {"run","seed",*metrics}]
+    df.groupby(keys,dropna=False)[metrics].agg(["count","mean","std"]).to_csv(root/"summary.csv")
     overhead = df[df.run.map(lambda r: Path(r).name.startswith("overhead-"))]
     if len(overhead):
         pairs = overhead.pivot(index=[k for k in keys if k != "traced" and overhead[k].nunique()>1]+["seed"],

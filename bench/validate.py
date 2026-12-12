@@ -42,6 +42,8 @@ def validate(output, strace):
             assert counts == {"open":1500,"openat":1500,"read":3000,"pread64":3000,"lseek":3000,"close":3000}, counts
             assert len({r[5] for r in events})==2 and len({r[6] for r in events})==3
             assert all(row[2]==0 and row[3]==64 for row in events if row[7]=="read")
+            assert all(row[-1] == str(path) for row in events)
+            print("Trace bytes:", sum(p.stat().st_size for p in directory.glob("*.bin")))
             rows.append((rep,pair[False],pair[True],100*(pair[True]/pair[False]-1)))
         with (output/"probe-overhead.csv").open("w",newline="") as f:
             w=csv.writer(f)
