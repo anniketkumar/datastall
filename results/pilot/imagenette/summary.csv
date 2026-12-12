@@ -1,0 +1,5 @@
+,,,,,,,,,,,,,,,,,,,,seconds,seconds,seconds,hit_pct,hit_pct,hit_pct,gpu_idle_pct,gpu_idle_pct,gpu_idle_pct,images_s,images_s,images_s
+,,,,,,,,,,,,,,,,,,,,count,mean,std,count,mean,std,count,mean,std,count,mean,std
+manifest,device,epochs,batch_size,workers,image_size,order,policy,fraction,prefetch,disk_share,disk_dir,storage,page_cache,format,samples,torch,platform,gpu,traced,,,,,,,,,,,,
+data/cpu-pilot/manifest.json,cpu,3,16,0,96,shuffle,none,0.25,0,0.5,,local,uncontrolled,folder,80,2.15.0+cpu,Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39,,False,3,2.602399958,0.2961446696690671,3,0.0,0.0,0,,,3,31.146983524318056,3.599768698963691
+data/cpu-pilot/manifest.json,cpu,3,16,0,96,shuffle,none,0.25,0,0.5,,local,uncontrolled,folder,80,2.15.0+cpu,Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39,,True,3,2.7948121386666664,0.26643008154989023,3,0.0,0.0,0,,,3,29.51074859113753,2.8257377300989748

@@ -1,0 +1,11 @@
+{
+  "dataset": "Imagenette-160",
+  "per_class": 32,
+  "epochs": 3,
+  "gpu": "Tesla T4, 580.82.07, 15360 MiB",
+  "torch": "2.14.1+cu130",
+  "python": "3.13.18",
+  "sources": "61ced0fb6380097071c3c28014931531fce98f4889784a140a3704760b189f5e",
+  "page_cache": "uncontrolled",
+  "design_version": 1
+}

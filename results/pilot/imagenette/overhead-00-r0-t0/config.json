@@ -1,0 +1,23 @@
+{
+  "manifest": "data/cpu-pilot/manifest.json",
+  "output": "results/pilot/imagenette/overhead-00-r0-t0",
+  "device": "cpu",
+  "epochs": 3,
+  "batch_size": 16,
+  "workers": 0,
+  "image_size": 96,
+  "seed": 17,
+  "order": "shuffle",
+  "policy": "none",
+  "fraction": 0.25,
+  "prefetch": 0,
+  "disk_share": 0.5,
+  "disk_dir": null,
+  "storage": "local",
+  "page_cache": "uncontrolled",
+  "format": "folder",
+  "samples": 80,
+  "torch": "2.15.0+cpu",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "gpu": null
+}
