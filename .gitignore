@@ -4,3 +4,4 @@ __pycache__/
 data/
 results/runs/
 *.pyc
+results/drive-full/datastall-drive-full-results.zip

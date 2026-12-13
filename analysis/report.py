@@ -17,6 +17,8 @@ def summary(root):
     for marker in sorted(root.rglob("complete")):
         run = marker.parent
         config = json.loads((run / "config.json").read_text())
+        if config.pop("drive_preread", None) is not None:
+            config["drive_access"] = "preread"
         epochs = pd.read_csv(run / "epochs.csv")
         steady = epochs.iloc[1:] if len(epochs) > 1 else epochs
         hits = steady.ram + steady.disk + steady.prefetch_ready
@@ -31,9 +33,11 @@ def summary(root):
     df = pd.DataFrame(rows)
     if df.empty:
         raise ValueError("no completed training runs")
+    if "drive_access" in df:
+        df["drive_access"] = df["drive_access"].fillna("standard")
     df.to_csv(root/"runs.csv", index=False)
     metrics = ["seconds","hit_pct","batch_wait_pct","images_s","epoch1_seconds","epoch1_batch_wait_pct"]
-    keys = [k for k in rows[0] if k not in {"run","seed",*metrics}]
+    keys = [k for k in df.columns if k not in {"run","seed",*metrics}]
     df.groupby(keys,dropna=False)[metrics].agg(["count","mean","std"]).to_csv(root/"summary.csv")
     overhead = df[df.run.map(lambda r: Path(r).name.startswith("overhead-"))]
     if len(overhead):

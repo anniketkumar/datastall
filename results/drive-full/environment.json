@@ -1,0 +1,7 @@
+{
+  "gpu": "Tesla T4, 580.82.07",
+  "torch": "2.14.1+cu130",
+  "python": "3.13.18",
+  "page_cache": "uncontrolled",
+  "source_hash": "076e9c4eb8243c09f83934054599327d3f638d99737bce651a74567438d04a60"
+}

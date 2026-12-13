@@ -11,10 +11,13 @@ from zipfile import ZipFile
 
 def summarize(archive, output):
     groups = defaultdict(list)
+    split_access = False
     with ZipFile(archive) as z:
         for marker in sorted(n for n in z.namelist() if n.endswith("/complete")):
             run = marker.rsplit("/", 1)[0]
             cfg = json.loads(z.read(run + "/config.json"))
+            access = "preread" if "drive_preread" in cfg else "standard"
+            split_access |= access == "preread"
             with z.open(run + "/epochs.csv") as stream:
                 epochs = list(csv.DictReader(io.TextIOWrapper(stream)))
             if [int(e["epoch"]) for e in epochs] != list(range(cfg["epochs"])):
@@ -23,7 +26,7 @@ def summarize(archive, output):
             for phase, rows in (("epoch_1", epochs[:1]), ("later_epochs", epochs[1:])):
                 if not rows:
                     continue
-                key = (case, cfg["samples"], cfg["workers"], cfg["batch_size"],
+                key = (access, case, cfg["samples"], cfg["workers"], cfg["batch_size"],
                        cfg["policy"], cfg["fraction"], cfg["prefetch"], run.endswith("-t1"), phase)
                 groups[key].append({
                     "seconds": mean(float(r["seconds"]) for r in rows),
@@ -33,10 +36,13 @@ def summarize(archive, output):
     with Path(output).open("w", newline="") as stream:
         writer = csv.writer(stream)
         metrics = ("seconds", "batch_wait_pct", "retained_hit_pct")
-        writer.writerow(["case", "samples", "workers", "batch_size", "policy", "fraction",
+        prefix = ["drive_access"] if split_access else []
+        writer.writerow([*prefix, "case", "samples", "workers", "batch_size", "policy", "fraction",
                          "lookahead", "traced", "phase", "trials",
                          *(m + suffix for m in metrics for suffix in ("_mean", "_sd"))])
         for key, rows in sorted(groups.items()):
+            if not split_access:
+                key = key[1:]
             values = [[r[m] for r in rows] for m in metrics]
             writer.writerow([*key, len(rows), *(v for a in values for v in
                              (mean(a), stdev(a) if len(a) > 1 else ""))])

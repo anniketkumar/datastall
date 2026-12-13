@@ -1,14 +1,20 @@
 # Datastall
 
-With prefetch disabled and room for half the dataset, Belady raised repeat-epoch cache hits from **15.3% to 50.0%** and reduced epoch time from **1.846 to 1.702 seconds** on a 320-image Colab Drive pilot.
+Datastall measures how long ResNet-18 waits for image batches. It combines a Linux I/O tracer, a sampler-aware cache and PyTorch benchmarks on Colab and Google Drive.
 
-Datastall measures time spent waiting for image batches during ResNet-18 training. A Linux preload tracer records file operations, and a deterministic sampler lets a byte cache look ahead across epoch boundaries. Start with the [pilot study](docs/index.md) and its [raw measurements](results/pilot/).
+**On 9,469 images, Belady reached the cache-hit ceiling at every tested capacity.** At 50% capacity, it retained about half of each shuffled epoch versus 15% for LRU. Higher hit rates did not consistently reduce training time. Two standard DataLoader workers delivered the fastest repeat epochs at **34 seconds**, compared with **74–77 seconds** for custom lookahead alone.
+
+[Read the study](docs/index.md) · [Open the full experiment in Colab](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-drive-full.ipynb)
+
+![Repeat epoch times and retained cache hits by sampler seed](docs/drive-full.png)
 
 ## Colab results
 
-The [Colab GPU and Drive study](docs/index.md#colab-gpu-training) includes 138 Tesla T4 trials. The [per-run measurements](results/colab/runs.csv), [raw result archive](results/colab/datastall-colab-results.zip) and [self-contained notebook](datastall-colab.ipynb) are available for analysis and reproduction.
+The follow-up completed **66 trials** on a Tesla T4, including 57 on the full training split and nine small-dataset controls. Fourteen trials followed a parallel Drive pre-read. The analysis records those separately and reports epoch one alongside repeat epochs. Run `python -m analysis.drive` from the repository root to reproduce the tables and figure. [Trial data](results/drive-full/trials.csv) · [Phase summary](results/drive-full/epoch-phases.csv) · [Measurement ZIP](results/drive-full/drive-measurements.zip)
 
-The [full Drive follow-up notebook](datastall-drive-full.ipynb) adds a matched vanilla two-worker baseline and the full 9,469-image training split. The [epoch-phase results](results/colab/epoch-phases.csv) report the original pilot’s first and repeat epochs separately, including batch-wait fractions.
+The measurement ZIP contains every trial’s configuration, epoch totals, training steps and GPU samples. The original export also contains per-image logs used to verify the shuffled order. Its SHA-256 digest is `9f627ee9268dd0012035e3f31ffeda8f3dbd1cd462f2a431c3574e07fd2ac847`.
+
+The [Colab GPU and Drive study](docs/index.md#colab-gpu-training) includes 138 Tesla T4 trials. The [per-run measurements](results/colab/runs.csv), [raw result archive](results/colab/datastall-colab-results.zip) and [self-contained notebook](datastall-colab.ipynb) are available for analysis and reproduction.
 
 ## Local validation
 
