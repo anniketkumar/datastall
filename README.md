@@ -16,6 +16,8 @@ The follow-up completed **66 trials** on a Tesla T4, including 57 on the full tr
 
 Run `python -m analysis.decode` to reproduce the [fetch and decode plot](docs/decode.png) and [timing totals](results/drive-full/sample-times.csv) from the measurement ZIP and [five seed 18 sample logs](results/drive-full/sample-intervals.zip).
 
+Run `python -m bench.eviction` to [measure the scan and heap without file I/O](docs/index.md#could-eviction-explain-the-494-second-fetch-gap). The [two-trial Colab notebook](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-heap-pair.ipynb) compares heap Belady with LRU using the existing full Drive dataset and a shared pre-read.
+
 The measurement ZIP contains every trial’s configuration, epoch totals, training steps and GPU samples. The original export also contains per-image logs used to verify the shuffled order. Its SHA-256 digest is `9f627ee9268dd0012035e3f31ffeda8f3dbd1cd462f2a431c3574e07fd2ac847`.
 
 The [Colab GPU and Drive study](docs/index.md#colab-gpu-training) includes 138 Tesla T4 trials. The [per-run measurements](results/colab/runs.csv), [raw result archive](results/colab/datastall-colab-results.zip) and [self-contained notebook](datastall-colab.ipynb) are available for analysis and reproduction.

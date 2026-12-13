@@ -39,11 +39,25 @@ Seed 18 was the only half-capacity pair recorded in the same notebook session. B
 
 **Belady also spent more time fetching and managing bytes overall.** Its 4,735 misses per epoch took 15.80 seconds in the fetch stage, already more than LRU spent on all hits and misses combined (13.57 seconds). Including hits brought Belady to 18.50 seconds. That extra 4.94 seconds outweighed its 0.90-second advantage in decoding and transforms.
 
-The measured Belady implementation scanned the tier for each eviction. Fetch intervals include that scan, tier transfers and filesystem access, so the logs cannot separate their costs. The current [cache](../cache/tiered.py) uses a next-use heap per tier. The Colab timings predate that change.
-
 Lookahead alone left just **0.39 seconds** of foreground fetch time per repeat epoch, yet decoding and transforms still took **46.96 seconds** of the 48.47 seconds waiting for batches. With two workers, batch wait fell to **3.53 seconds**. Workers can overlap image preparation with training and each other, so their individual intervals cannot be added up to measure loader wait.
 
 The figure pools epochs 2 and 3 for each policy in the same session, with no explicit Drive pre-read. Each bar averages elapsed time per image within its group. The [analysis](../analysis/decode.py) reads the original timestamps from [five sample logs](../results/drive-full/sample-intervals.zip) and reconstructs hits by replaying the logged order from epoch one. RAM, disk and origin counts matched the epoch logs. [Per-epoch totals](../results/drive-full/sample-times.csv) include the first epoch separately.
+
+### Could eviction explain the 4.94-second fetch gap?
+
+**The linear scan was expensive enough to explain the gap.** Across both repeat epochs, a Belady miss averaged 3.34 ms versus 1.65 ms for LRU. Both used Drive, but the two policies missed on different images. The 1.69 ms difference includes any variation in read latency.
+
+To measure the scan directly, run `python -m bench.eviction`. The [microbenchmark](../bench/eviction.py) replays all 28,407 seed 18 requests with 2,367 RAM slots and 2,367 disk slots. Empty values and an in-memory stand-in for disk remove file I/O. Epoch one fills the cache. The timer around the original farthest-next-use search measures victim selection within each cache request. Scan and heap chose the same source tier on every request.
+
+| Local replay, epochs 2–3 | Mean per hit | Mean per miss | Cache time per epoch |
+| --- | ---: | ---: | ---: |
+| Belady, linear scan | 0.260–0.389 ms | 1.307–1.435 ms | 7.42–8.64 s |
+| Belady, heap | 0.003–0.007 ms | 0.005–0.008 ms | 0.04–0.07 s |
+| LRU | 0.002–0.004 ms | 0.003–0.004 ms | 0.027–0.034 s |
+
+The ranges cover two local runs on Windows x64 with Python 3.11.9. **Victim selection alone took 7.34–8.54 seconds per repeat epoch.** Even a faster independent replay at 0.94 ms per miss and 0.20 ms per hit implies about 5.40 seconds of cache work (4,735 misses and 4,734 hits). These estimates make the old scan a plausible explanation for most or all of the measured gap. Subtracting local CPU times from Colab wall times would give an unreliable speedup estimate.
+
+The [two-trial Colab notebook](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-heap-pair.ipynb) tests whether heap Belady breaks even with LRU. It runs both policies on the same T4 VM after a shared Drive pre-read and measures scan cost on that VM. Compare the two new trials directly because the original seed 18 session had no explicit pre-read.
 
 ### Could ordinary workers do better?
 
