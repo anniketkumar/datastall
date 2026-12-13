@@ -2,17 +2,32 @@
 
 ## TL;DR
 
-- **Belady reached the hit ceiling without a consistent speedup.** At half capacity it retained 50% of 9,469 Imagenette images per repeat epoch, versus 15% for LRU.
-- **Two PyTorch workers delivered about 2.2× the throughput of eight-image lookahead** on a Colab T4 reading from Drive. Repeat epochs took 34 seconds versus 74–77 seconds.
-- **The cache stores compressed JPEGs.** In the matched run, decoding and transforms took 4.48 ms per Belady hit and 4.54 ms per miss. Workers can do that work in parallel.
+- **Heap Belady reached the hit ceiling and cut repeat epoch time by 4.84%** in one matched T4 run. At half capacity it retained 50% of 9,469 images versus 15% for LRU.
+- **Decoding and transforms still took 52.15 seconds** of Belady’s 63.76 seconds waiting for batches. The cache stores compressed JPEGs.
+- **Two PyTorch workers delivered about 2.2× the throughput of eight-image lookahead** in the separate loader sweep. Repeat epochs took 34 seconds versus 74–77 seconds.
+
+### How much did heap Belady save?
+
+After one shared 313-second Drive pre-read, LRU ran first and heap Belady second on the same Tesla T4. Both used seed 18, 2,367 RAM slots, 2,367 local disk slots, zero workers and no lookahead. The pre-read is outside epoch timing. Both application caches started empty.
+
+| Policy | Epoch 1 | Epoch 2 | Epoch 3 | Repeat mean | Repeat batch wait | Repeat hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LRU | 98.44 s | 96.70 s | 97.17 s | 96.93 s | 72.71% | 15.22% |
+| Heap Belady | 99.95 s | 91.29 s | 93.18 s | 92.24 s | 69.13% | 49.99% |
+
+Belady finished **4.69 seconds sooner per repeat epoch** on average. Fetch and cache operations fell from 15.58 to 9.93 seconds. Decoding and transforms fell from 53.29 to 52.15 seconds. Overall batch wait fell by 6.72 seconds, while the measured training step time outside the wait grew by 2.02 seconds. The sample intervals sit inside batch wait.
+
+The gain appeared in both repeat epochs. Epoch one had no hits and took 1.51 seconds longer with Belady. This pair covers one seed and one run order with uncontrolled filesystem caches. It gives a within-session comparison with LRU. The earlier scan trials ran in a different session, so the change in epoch time between sessions cannot be attributed solely to the heap.
+
+[Per-epoch measurements](../results/heap-pair/epochs.csv) · [Raw logs and eviction timings](../results/heap-pair/datastall-heap-pair.zip) · [Reproduce the analysis](../analysis/heap_pair.py) · [Run the pair in Colab](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-heap-pair.ipynb)
+
+## Original 66-trial sweep on Google Drive
 
 ![Full Imagenette repeat epochs. Two workers finished in about 34 seconds across all seeds. Belady hit rates followed capacity while LRU stayed below it.](drive-full.png)
 
 Each point represents one seed averaged over epochs two and three. On the left, diamonds mark trials that followed an explicit Drive pre-read. On the right, squares show Belady, circles show LRU, and the dashed line marks the capacity bound. Points at each capacity are offset slightly for readability.
 
-## Full Imagenette on Google Drive
-
-The follow-up completed 66 three-epoch trials. Nine repeated the concurrency controls on the 320-image pilot and 57 used the full training split. ResNet-18 trained on 224 × 224 inputs in batches of 32. Seeds 17, 18 and 19 determined the shuffled orders. The loader returned the same order for every configuration within a seed. The measurements include synchronized GPU steps and exclude the preload tracer.
+The original sweep used linear scans for Belady eviction and ran each configuration for three epochs. Nine repeated the concurrency controls on the 320-image pilot and 57 used the full training split. ResNet-18 trained on 224 × 224 inputs in batches of 32. Seeds 17, 18 and 19 determined the shuffled orders. The loader returned the same order for every configuration within a seed. The measurements include synchronized GPU steps and exclude the preload tracer.
 
 After a reconnect, a 12-thread pass read all 9,469 JPEGs in **460 seconds** before the last 14 trials. That one-time preparation cost is outside epoch timing. The tables mark these runs with an asterisk. The other runs used the mount as found. Linux and Drive caches were uncontrolled throughout, so epoch one measures an empty application cache with unknown filesystem warmth.
 
@@ -55,9 +70,9 @@ To measure the scan directly, run `python -m bench.eviction`. The [microbenchmar
 | Belady, heap | 0.003–0.007 ms | 0.005–0.008 ms | 0.04–0.07 s |
 | LRU | 0.002–0.004 ms | 0.003–0.004 ms | 0.027–0.034 s |
 
-The ranges cover two local runs on Windows x64 with Python 3.11.9. **Victim selection alone took 7.34–8.54 seconds per repeat epoch.** Even a faster independent replay at 0.94 ms per miss and 0.20 ms per hit implies about 5.40 seconds of cache work (4,735 misses and 4,734 hits). These estimates make the old scan a plausible explanation for most or all of the measured gap. Subtracting local CPU times from Colab wall times would give an unreliable speedup estimate.
+The ranges cover two local runs on Windows x64 with Python 3.11.9. Victim selection alone took 7.34–8.54 seconds per repeat epoch.
 
-The [two-trial Colab notebook](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-heap-pair.ipynb) tests whether heap Belady breaks even with LRU. It runs both policies on the same T4 VM after a shared Drive pre-read and measures scan cost on that VM. Compare the two new trials directly because the original seed 18 session had no explicit pre-read.
+**On the T4 host used for the heap pair, the scan alone took 9.50 seconds per repeat epoch.** The same [I/O-free replay](../results/heap-pair/datastall-heap-pair.zip) measured 9.5939 seconds for all scan-based cache operations, 0.0454 seconds for heap Belady and 0.0221 seconds for LRU. The heap preserved the hit sequence and removed over 99% of the scan implementation’s cache time in replay. That makes the scan a plausible explanation for the original 4.94-second fetch gap. The replay measures cache operations separately from training and cannot establish the exact scan cost on the earlier VM.
 
 ### Could ordinary workers do better?
 

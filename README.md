@@ -2,9 +2,9 @@
 
 Datastall measures how long ResNet-18 waits for image batches. It combines a Linux I/O tracer, a sampler-aware cache and PyTorch benchmarks on Colab and Google Drive.
 
-**On 9,469 images, Belady reached the cache-hit ceiling at every tested capacity.** At 50% capacity, it retained about half of each shuffled epoch versus 15% for LRU. Higher hit rates did not consistently reduce training time. Two standard DataLoader workers delivered the fastest repeat epochs at **34 seconds**, compared with **74–77 seconds** for custom lookahead alone.
+**Heap Belady cut repeat epoch time by 4.84% in a matched Colab T4 run.** With room for half of 9,469 Imagenette images, it reached the hit ceiling (49.99% versus 15.22% for LRU). Repeat epochs averaged **92.24 seconds versus 96.93 seconds**. Both policies used the same shuffled order after a shared Drive pre-read.
 
-The cache stores JPEG bytes. In the matched run, decoding and transforms took **4.48 ms per Belady hit** and **4.54 ms per miss**. [See the timing breakdown](docs/index.md#why-did-the-extra-hits-save-so-little-time).
+The cache stores JPEG bytes. Decoding and transforms still took 52.15 seconds of Belady’s 63.76 seconds waiting for batches. In a separate sweep, two standard DataLoader workers took **34 seconds** per repeat epoch versus **74–77 seconds** for custom lookahead alone.
 
 [Read the study](docs/index.md) · [Open the full experiment in Colab](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-drive-full.ipynb)
 
@@ -12,7 +12,9 @@ The cache stores JPEG bytes. In the matched run, decoding and transforms took **
 
 ## Colab results
 
-The follow-up completed **66 trials** on a Tesla T4, including 57 on the full training split and nine small-dataset controls. Fourteen trials followed a parallel Drive pre-read. The analysis records those separately and reports epoch one alongside repeat epochs. Run `python -m analysis.drive` from the repository root to reproduce the tables and figure. [Trial data](results/drive-full/trials.csv) · [Phase summary](results/drive-full/epoch-phases.csv) · [Measurement ZIP](results/drive-full/drive-measurements.zip)
+Run `python -m analysis.heap_pair` to verify the [paired T4 logs](results/heap-pair/datastall-heap-pair.zip) and regenerate the [six epoch measurements](results/heap-pair/epochs.csv). The [study](docs/index.md#how-much-did-heap-belady-save) reports this single seed separately from the earlier linear-scan trials.
+
+The original sweep completed **66 trials** on a Tesla T4, including 57 on the full training split and nine small-dataset controls. Fourteen trials followed a parallel Drive pre-read. The analysis records those separately and reports epoch one alongside repeat epochs. Run `python -m analysis.drive` from the repository root to reproduce the tables and figure. [Trial data](results/drive-full/trials.csv) · [Phase summary](results/drive-full/epoch-phases.csv) · [Measurement ZIP](results/drive-full/drive-measurements.zip)
 
 Run `python -m analysis.decode` to reproduce the [fetch and decode plot](docs/decode.png) and [timing totals](results/drive-full/sample-times.csv) from the measurement ZIP and [five seed 18 sample logs](results/drive-full/sample-intervals.zip).
 
