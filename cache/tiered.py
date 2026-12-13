@@ -1,6 +1,7 @@
 """Single-consumer cache with one ordered lookahead producer."""
 from collections import OrderedDict, defaultdict, deque, Counter
 from concurrent.futures import ThreadPoolExecutor
+from heapq import heapify, heappop, heappush
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,6 +14,7 @@ class TieredCache:
         self.capacity = slots if policy != "none" else 0
         self.disk_capacity = disk_slots if policy != "none" else 0
         self.ram, self.disk = OrderedDict(), OrderedDict()
+        self.ram_heap, self.disk_heap = [], []
         self.temp = TemporaryDirectory(dir=disk_dir) if self.disk_capacity else None
         self.future = defaultdict(deque)
         if policy == "belady":
@@ -24,13 +26,30 @@ class TieredCache:
         self.pool = ThreadPoolExecutor(1) if lookahead else None
         self.stats = Counter()
 
-    def _victim(self, tier):
+    def _priority(self, key):
+        future = self.future[key]
+        return -future[0] if future else -len(self.order)
+
+    def _insert(self, tier, heap, capacity, key, value):
+        tier[key] = value
+        if self.policy == "belady":
+            # One insertion per tier per demand. Position breaks ties oldest first.
+            heappush(heap, (self._priority(key), self.pos, key))
+            # A hit advances next use, invalidating the old entry. Bound stale
+            # entries even when repeated hits would otherwise grow the heap.
+            if len(heap) > 2 * capacity + 1:
+                heap[:] = [item for item in heap
+                           if item[2] in tier and item[0] == self._priority(item[2])]
+                heapify(heap)
+        if len(tier) <= capacity:
+            return None
         if self.policy == "lru":
-            return next(iter(tier))
-        def next_use(key):
-            queue = self.future[key]
-            return queue[0] if queue else float("inf")
-        return max(tier, key=next_use)
+            return tier.popitem(last=False)
+        while heap:
+            priority, _, victim = heappop(heap)
+            if victim in tier and priority == self._priority(victim):
+                return victim, tier.pop(victim)
+        raise RuntimeError("Belady heap lost a resident entry")
 
     def _schedule(self):
         self.scheduled = max(self.scheduled, self.pos)
@@ -62,11 +81,9 @@ class TieredCache:
             source = "origin"
         self.stats[source] += 1
         if self.capacity:
-            self.ram[key] = value
-            if len(self.ram) > self.capacity:
-                key = self._victim(self.ram)
-                value_out = self.ram.pop(key)
-                self._demote(key, value_out)
+            evicted = self._insert(self.ram, self.ram_heap, self.capacity, key, value)
+            if evicted is not None:
+                self._demote(*evicted)
         else:
             self._demote(key, value)
         self.pos += 1
@@ -76,10 +93,10 @@ class TieredCache:
     def _demote(self, key, value):
         if self.disk_capacity:
             path = Path(self.temp.name) / str(key)
-            self.disk[key] = path
-            if len(self.disk) > self.disk_capacity:
-                victim = self._victim(self.disk)
-                self.disk.pop(victim).unlink(missing_ok=True)
+            evicted = self._insert(self.disk, self.disk_heap, self.disk_capacity, key, path)
+            if evicted is not None:
+                victim, old_path = evicted
+                old_path.unlink(missing_ok=True)
                 if key == victim:
                     return
             path.write_bytes(value)

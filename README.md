@@ -4,6 +4,8 @@ Datastall measures how long ResNet-18 waits for image batches. It combines a Lin
 
 **On 9,469 images, Belady reached the cache-hit ceiling at every tested capacity.** At 50% capacity, it retained about half of each shuffled epoch versus 15% for LRU. Higher hit rates did not consistently reduce training time. Two standard DataLoader workers delivered the fastest repeat epochs at **34 seconds**, compared with **74–77 seconds** for custom lookahead alone.
 
+The cache stores JPEG bytes. In the matched run, decoding and transforms took **4.48 ms per Belady hit** and **4.54 ms per miss**. [See the timing breakdown](docs/index.md#why-did-the-extra-hits-save-so-little-time).
+
 [Read the study](docs/index.md) · [Open the full experiment in Colab](https://colab.research.google.com/github/anniketkumar/datastall/blob/main/datastall-drive-full.ipynb)
 
 ![Repeat epoch times and retained cache hits by sampler seed](docs/drive-full.png)
@@ -11,6 +13,8 @@ Datastall measures how long ResNet-18 waits for image batches. It combines a Lin
 ## Colab results
 
 The follow-up completed **66 trials** on a Tesla T4, including 57 on the full training split and nine small-dataset controls. Fourteen trials followed a parallel Drive pre-read. The analysis records those separately and reports epoch one alongside repeat epochs. Run `python -m analysis.drive` from the repository root to reproduce the tables and figure. [Trial data](results/drive-full/trials.csv) · [Phase summary](results/drive-full/epoch-phases.csv) · [Measurement ZIP](results/drive-full/drive-measurements.zip)
+
+Run `python -m analysis.decode` to reproduce the [fetch and decode plot](docs/decode.png) and [timing totals](results/drive-full/sample-times.csv) from the measurement ZIP and [five seed 18 sample logs](results/drive-full/sample-intervals.zip).
 
 The measurement ZIP contains every trial’s configuration, epoch totals, training steps and GPU samples. The original export also contains per-image logs used to verify the shuffled order. Its SHA-256 digest is `9f627ee9268dd0012035e3f31ffeda8f3dbd1cd462f2a431c3574e07fd2ac847`.
 
@@ -78,7 +82,7 @@ The timeline's uncolored gaps are outside instrumented sample work and can inclu
 
 ## Cache accounting
 
-Capacity uses sample slots, split evenly between RAM and local disk by default. Set `--disk-share 0` for a single RAM tier. Variable JPEG sizes imply different byte footprints. LRU retains recently demanded samples. Belady uses the farthest next demand within each tier, including the incoming item as a candidate for bypass. The single-tier, equal-slot model admits optimal demand replacement with bypass. Tiered latency and variable-sized byte budgets have different objectives.
+Capacity uses sample slots, split evenly between RAM and local disk by default. Set `--disk-share 0` for a single RAM tier. Variable JPEG sizes imply different byte footprints. LRU retains recently demanded samples. Belady uses the farthest next demand within each tier, including the incoming item as a candidate for bypass. The current code uses a next-use heap per tier with lazy removal of stale entries. The original notebooks retain the linear scan used for the published timings. The single-tier, equal-slot model admits optimal demand replacement with bypass. Tiered latency and variable-sized byte budgets have different objectives.
 
 Lookahead adds up to N staged samples in RAM outside retained capacity. A ready hit means RAM, local disk, or a completed staged fetch. In-flight requests that block are counted separately. No-cache plus lookahead uses the staging buffer alone. Each run starts empty and retains entries across epochs. Analysis averages post-first-epoch values within each run before calculating across-run variation.
 

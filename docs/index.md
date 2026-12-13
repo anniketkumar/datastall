@@ -1,8 +1,10 @@
 # Where does the next batch wait?
 
-On all 9,469 Imagenette training images, **Belady reached the maximum possible retained hit rate at every tested capacity**. With room for half the dataset and no lookahead, it served 4,734 images per repeat epoch from RAM or local disk. LRU served about 15% of the dataset. The extra hits did not consistently shorten training.
+## TL;DR
 
-**Two ordinary PyTorch DataLoader workers delivered the fastest repeat epochs.** On a Colab Tesla T4 reading shuffled JPEGs from Google Drive, two workers took about 34 seconds per epoch across all three seeds. A custom thread staging the next eight images took 74–77 seconds. Both used zero retained cache slots.
+- **Belady reached the hit ceiling without a consistent speedup.** At half capacity it retained 50% of 9,469 Imagenette images per repeat epoch, versus 15% for LRU.
+- **Two PyTorch workers delivered about 2.2× the throughput of eight-image lookahead** on a Colab T4 reading from Drive. Repeat epochs took 34 seconds versus 74–77 seconds.
+- **The cache stores compressed JPEGs.** In the matched run, decoding and transforms took 4.48 ms per Belady hit and 4.54 ms per miss. Workers can do that work in parallel.
 
 ![Full Imagenette repeat epochs. Two workers finished in about 34 seconds across all seeds. Belady hit rates followed capacity while LRU stayed below it.](drive-full.png)
 
@@ -27,7 +29,21 @@ Each image occurs once per epoch. With lookahead off, only images retained acros
 | LRU · seed 19 | 87.12 | 85.88 | 67.3% | 15.27% |
 | Belady · seed 19* | 96.11 | 90.03 | 69.8% | 49.99% |
 
-Seed 18 was the only half-capacity pair recorded in the same notebook session. Belady took **4.05 seconds longer** per repeat epoch there. The seed 17 pair spanned a restart and the seed 19 pair had different pre-read conditions. The pilot’s 7.8% timing gain therefore remains specific to that smaller experiment. This implementation scans a tier to select each Belady victim, while LRU removes the oldest entry directly. The experiment measures that cost together with disk operations, image decoding and training. It cannot isolate which cost accounted for the difference.
+Seed 18 was the only half-capacity pair recorded in the same notebook session. Belady took **4.05 seconds longer** per repeat epoch there. The seed 17 pair spanned a restart and the seed 19 pair had different pre-read conditions. The pilot’s 7.8% timing gain therefore remains specific to that smaller experiment.
+
+### Why did the extra hits save so little time?
+
+![Belady fetch time averaged 0.57 ms on hits and 3.34 ms on misses. Decode and transforms took about 4.5 ms either way. LRU showed a similar decode cost.](decode.png)
+
+**A hit saved a Drive read, but every image still needed decoding, resizing and conversion to a tensor.** In seed 18, those steps took 42.68 seconds per repeat epoch with Belady, accounting for about 69% of the 61.80 seconds spent waiting for batches. They consumed 89% of measured sample time on hits alone.
+
+**Belady also spent more time fetching and managing bytes overall.** Its 4,735 misses per epoch took 15.80 seconds in the fetch stage, already more than LRU spent on all hits and misses combined (13.57 seconds). Including hits brought Belady to 18.50 seconds. That extra 4.94 seconds outweighed its 0.90-second advantage in decoding and transforms.
+
+The measured Belady implementation scanned the tier for each eviction. Fetch intervals include that scan, tier transfers and filesystem access, so the logs cannot separate their costs. The current [cache](../cache/tiered.py) uses a next-use heap per tier. The Colab timings predate that change.
+
+Lookahead alone left just **0.39 seconds** of foreground fetch time per repeat epoch, yet decoding and transforms still took **46.96 seconds** of the 48.47 seconds waiting for batches. With two workers, batch wait fell to **3.53 seconds**. Workers can overlap image preparation with training and each other, so their individual intervals cannot be added up to measure loader wait.
+
+The figure pools epochs 2 and 3 for each policy in the same session, with no explicit Drive pre-read. Each bar averages elapsed time per image within its group. The [analysis](../analysis/decode.py) reads the original timestamps from [five sample logs](../results/drive-full/sample-intervals.zip) and reconstructs hits by replaying the logged order from epoch one. RAM, disk and origin counts matched the epoch logs. [Per-epoch totals](../results/drive-full/sample-times.csv) include the first epoch separately.
 
 ### Could ordinary workers do better?
 
@@ -131,6 +147,8 @@ In three separate local JPEG pairs at batch size 32, tracing changed epoch time 
 ## Limits
 
 The replay has no image decoding, model compute or remote storage. Its disk tier and origin share one warm filesystem. Slot budgets approximate byte budgets only for similarly sized inputs. The Colab study covers one GPU model and a working set small enough to fit in memory. Drive caching, Colab allocation and per-step CUDA synchronization affect the timings. A worker timeline gap measures time outside instrumented sample work, which includes more than worker inactivity.
+
+**Next step** — Compare two workers with and without a shared encoded-image cache under matched Drive conditions. Does avoiding reads still reduce batch wait once decoding runs in parallel?
 
 ## Related work
 
